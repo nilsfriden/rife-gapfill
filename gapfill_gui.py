@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
 """
-gapfill_gui.py  v2.1  -  GUI for rife_gapfill (core v2.0+)
+gapfill_gui.py  v2.2  -  GUI for rife_gapfill (core v2.0+)
 
 Finds missing and repeated frames, lets you review them, and renders an even
 cadence with missing frames interpolated by RIFE.
 
-Build a Windows exe (run in the folder containing both .py files):
+Build a Windows exe (run in the folder with the .py files, icon.ico and fonts):
     pip install pyinstaller numpy pillow opencv-python-headless
-    pyinstaller --onefile --windowed --name RifeGapfill gapfill_gui.py
+    pyinstaller --onefile --windowed --name RifeGapfill --icon icon.ico
+        --add-data "icon.ico;." --add-data "fonts;fonts" gapfill_gui.py
 The exe ends up in dist\\RifeGapfill.exe. Put it next to the
 rife-ncnn-vulkan folder (or use Download… in the GUI). Settings are saved in
 %APPDATA%\\RifeGapfill\\settings.json.
 
 Changes
+  2.2  The family look (theme.py), shared with Drive Index: bundled Jost and
+       JetBrains Mono, an app icon, the lit dot and a status token in the
+       header, drawn check boxes, "Browse…" buttons, text under the progress
+       bar, the app's own dialogs, and a layout that scales with the display.
+       American spelling throughout.
   2.1  Download button for ffmpeg (Gyan's release essentials build; only
        ffmpeg.exe and ffprobe.exe are kept). One startup offer for whichever
        tools are missing. Tools are also found when running from dist.
@@ -33,16 +39,20 @@ import json
 import os
 import queue
 import threading
+import time
 import urllib.request
 import zipfile
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 
 from PIL import Image
 
 import rife_gapfill as core
+import theme
+from theme import (ACCENT, DIM, DIMMER, ERROR, FIELD_LINE, FONT, FONT_BODY, FONT_HELP, FONT_LABEL,
+                   FONT_SMALL, INFO, OK, PANEL, SELECTED, SEP, TEXT, TRACK)
 
-GUI_VERSION = "2.1"
+GUI_VERSION = "2.2"
 
 RIFE_API = "https://api.github.com/repos/nihui/rife-ncnn-vulkan/releases/latest"
 RIFE_FALLBACK = ("https://github.com/nihui/rife-ncnn-vulkan/releases/download/"
@@ -58,39 +68,26 @@ FPS_CHOICES = {
 }
 PRORES_CHOICES = {"ProRes 422": "422", "ProRes 422 HQ": "hq", "ProRes 4444": "4444"}
 
-# ----------------------------------------------------------- Nils-Player palette
-BG = "#161616"       # bars / window
-PANEL = "#101010"    # fields, log, lists
-SEP = "#2C2C2C"      # borders
-BTN = "#222222"
-HOVER = "#303030"
-TRACK = "#3A3A3A"
-TEXT = "#E6E6E6"
-DIM = "#8A8A8A"
-DIMMER = "#5A5A5A"
-ACCENT = "#FF9B2E"   # orange: missing frames
-ACCENT_HI = "#FFB25C"
-REPEAT = "#4FB3FF"   # blue: repeated frames
-ERR = "#FF6B5A"
-FONT_FAMILY = "Consolas"
-FONT = (FONT_FAMILY, 9)
-FONT_B = (FONT_FAMILY, 9, "bold")
+# Sizes are pixels at 96 dpi; App.px scales them to the display.
+WINDOW = (1340, 1000)    # size at first start
+SMALLEST = (1290, 950)   # what the layout needs
+COLUMN_W = 480           # the settings column
 THUMB_W = 240
+REPEAT = INFO            # blue: repeated frames. Amber marks missing frames.
 
 
 HELP = {
-    "add": "Add one or more video files. All clips in the list are analysed and rendered with the same settings.",
+    "add": "Add one or more video files. All clips in the list are analyzed and rendered with the same settings.",
     "remove": "Remove the selected clips from the list.",
     "clear": "Empty the list.",
     "files": "Clips to process. Select a clip to show its events in the review panel on the right.",
     "out_source": "Write each result in the same folder as its source clip.",
     "out_folder": "Write all results to the folder next to this option.",
     "outdir": "Output folder used when 'Folder' is selected.",
-    "fps": ("Frame rate of the output file.\n"
-            "Same as source: an even cadence at the source rate. Missing frames make the clip longer, "
+    "fps": ("Same as source: an even cadence at the source rate. Missing frames make the clip longer, "
             "dropped repeats make it shorter.\n"
-            "Keep original duration: the rate is adjusted so the duration stays the same, "
-            "e.g. 24 -> 25 fps when one frame in 24 was missing.\n"
+            "Keep original duration: the rate changes so the duration stays the same, "
+            "e.g. 24 to 25 fps when one frame in 24 was missing.\n"
             "Custom: any rate you type."),
     "fps_custom": "Output frame rate for 'Custom', e.g. 24, 25 or 23.976.",
     "codec": ("ProRes 422: smaller files. ProRes 422 HQ: standard for editing and grading. "
@@ -104,7 +101,7 @@ HELP = {
     "browse": "Choose the file or folder.",
     "gap_ratio": ("How much longer than expected a frame step must be to count as a gap. 2.0 means exactly one "
                   "frame missing; the default 1.5 sits halfway. Lower finds more but risks false hits."),
-    "min_conf": ("Events with at least this confidence (0-1) are ticked automatically. The rest are listed "
+    "min_conf": ("Events with at least this confidence (0 to 1) are ticked automatically. The rest are listed "
                  "unticked for you to check. Default 0.5."),
     "max_insert": "Longest gap that is filled, in frames. Longer gaps are listed but left alone: interpolation over many frames rarely looks right.",
     "repeats": "Find repeated frames (a frame shown twice) and drop them. Only judged where there is motion on both sides; in a still shot a repeat is invisible.",
@@ -114,12 +111,12 @@ HELP = {
     "period": "Leave blank to detect the pattern automatically. Type a number to force a known period, e.g. 24.",
     "analyze": ("Measure motion in every clip and list the events. Changing the detection settings and clicking "
                 "Analyze again reuses the measurements, so it is instant."),
-    "render": "Render every clip with the ticked events: repeats dropped, missing frames interpolated, ProRes at an even cadence. Clips not yet analysed are analysed first.",
-    "cancel": "Stop the current job. A half-written output file is deleted.",
+    "render": "Render every clip with the ticked events: repeats dropped, missing frames interpolated, ProRes at an even cadence. Clips not yet analyzed are analyzed first.",
+    "cancel": "Stop the current job. A half-written output file is deleted. Only while a job is running.",
     "log": "Results and progress for each clip.",
-    "timeline": ("Motion of each frame step compared with what was expected (1 = normal). Orange marks: missing frames. "
-                 "Blue marks: repeated frames. Grey: cuts. The dashed line is the gap threshold. Click to jump to the nearest event."),
-    "events": ("Events in the selected clip. Click the first column to tick or untick an event; ticked events are "
+    "timeline": ("Motion of each frame step compared with what was expected (1 = normal). Amber marks: missing frames. "
+                 "Blue marks: repeated frames. Gray marks: cuts. The dashed line is the gap threshold. Click to jump to the nearest event."),
+    "events": ("Events in the selected clip. Click a check box to tick or untick an event. Ticked events are "
                "applied when rendering. Select a row to see the frames around it. Space toggles the selected rows."),
     "all": "Tick every missing-frame and repeat event in this clip.",
     "none": "Untick every event in this clip.",
@@ -181,7 +178,7 @@ def fetch(url, path, log, progress, cancel, size=0):
                 break
             f.write(chunk)
             got += len(chunk)
-            progress(got, total or got)
+            progress(got, total)   # 0: the server did not say how much
     log(f"  {got / 1e6:.0f} MB downloaded")
     return got
 
@@ -204,7 +201,7 @@ def download_rife(dest, log, progress, cancel):
     part = os.path.join(dest, name + ".part")
     try:
         fetch(url, part, log, progress, cancel, size)
-        log("  extracting ...")
+        log("  extracting…")
         with zipfile.ZipFile(part) as z:
             safe_members(z, dest)
             z.extractall(dest)
@@ -233,7 +230,7 @@ def download_ffmpeg(dest, log, progress, cancel):
         part = os.path.join(dest, "ffmpeg-download.zip.part")
         try:
             fetch(url, part, log, progress, cancel, size)
-            log("  extracting ffmpeg.exe and ffprobe.exe ...")
+            log("  extracting ffmpeg.exe and ffprobe.exe…")
             os.makedirs(out_dir, exist_ok=True)
             wanted = {exe_name("ffmpeg"), exe_name("ffprobe"), "LICENSE", "LICENSE.txt"}
             got = set()
@@ -274,7 +271,7 @@ def settings_path():
     return os.path.join(d, "settings.json")
 
 
-# ------------------------------------------------------------------ theme
+# ------------------------------------------------------------------ window
 
 def set_dpi_awareness():
     if os.name != "nt":
@@ -286,97 +283,28 @@ def set_dpi_awareness():
         pass
 
 
-def dark_titlebar(win):
-    if os.name != "nt":
-        return
-    try:
+def fit(root):
+    """(scale, x, y, width, height): the scale for 96-dpi sizes and the screen area a window may fill.
+
+    The scale is the display's own, or as much smaller as it takes for the
+    window to fit on the screen.
+    """
+    dpi = root.winfo_fpixels("1i") / 96
+    x, y, wide, high = 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+    if os.name == "nt":
         import ctypes
-        win.update_idletasks()
-        hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
-        val = ctypes.c_int(1)
-        for attr in (20, 19):   # DWMWA_USE_IMMERSIVE_DARK_MODE (new / old builds)
-            if ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                    hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)) == 0:
-                break
-    except Exception:
-        pass
+        from ctypes import wintypes
+        area = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(area), 0):  # SPI_GETWORKAREA
+            x, y, wide, high = area.left, area.top, area.right - area.left, area.bottom - area.top
+    wide, high = wide - round(16 * dpi), high - round(44 * dpi)   # window frame and title bar
+    scale = max(min(dpi, wide / SMALLEST[0], high / SMALLEST[1]), 0.75)
+    return scale, x, y, wide, high
 
 
-def apply_theme(root):
-    global FONT_FAMILY, FONT, FONT_B
-    import tkinter.font as tkfont
-    if FONT_FAMILY not in tkfont.families(root):
-        FONT_FAMILY = "Courier New" if os.name == "nt" else "DejaVu Sans Mono"
-        FONT, FONT_B = (FONT_FAMILY, 9), (FONT_FAMILY, 9, "bold")
-
-    root.configure(bg=BG)
-    st = ttk.Style(root)
-    st.theme_use("clam")
-    st.configure(".", background=BG, foreground=TEXT, fieldbackground=PANEL,
-                 bordercolor=SEP, lightcolor=BG, darkcolor=BG, troughcolor=TRACK,
-                 focuscolor=BG, selectbackground=ACCENT, selectforeground="#111111",
-                 insertcolor=TEXT, font=FONT, relief="flat")
-    st.configure("TFrame", background=BG)
-    st.configure("TLabel", background=BG, foreground=TEXT, font=FONT)
-    st.configure("Dim.TLabel", foreground=DIM)
-    st.configure("Title.TLabel", foreground=ACCENT, font=(FONT_FAMILY, 13, "bold"))
-    st.configure("Ver.TLabel", foreground=DIMMER)
-    st.configure("Status.TLabel", foreground=DIM)
-    st.configure("Section.TLabel", foreground=DIM, font=FONT_B)
-    st.configure("Sep.TFrame", background=SEP)
-
-    st.configure("TButton", background=BTN, foreground=TEXT, bordercolor=SEP,
-                 lightcolor=BTN, darkcolor=BTN, padding=(10, 3), font=FONT)
-    st.map("TButton",
-           background=[("disabled", BG), ("pressed", TRACK), ("active", HOVER)],
-           foreground=[("disabled", DIMMER)],
-           bordercolor=[("disabled", SEP), ("active", ACCENT)],
-           lightcolor=[("active", HOVER)], darkcolor=[("active", HOVER)])
-    st.configure("Accent.TButton", background=ACCENT, foreground="#111111",
-                 bordercolor=ACCENT, lightcolor=ACCENT, darkcolor=ACCENT, font=FONT_B)
-    st.map("Accent.TButton",
-           background=[("disabled", BTN), ("pressed", "#E0841F"), ("active", ACCENT_HI)],
-           foreground=[("disabled", DIMMER)],
-           bordercolor=[("disabled", SEP), ("active", ACCENT_HI)],
-           lightcolor=[("active", ACCENT_HI)], darkcolor=[("active", ACCENT_HI)])
-
-    st.configure("TEntry", fieldbackground=PANEL, foreground=TEXT, bordercolor=SEP,
-                 lightcolor=PANEL, darkcolor=PANEL, insertcolor=TEXT, padding=(4, 2))
-    st.map("TEntry", bordercolor=[("focus", ACCENT), ("hover", TRACK)],
-           lightcolor=[("focus", PANEL)],
-           fieldbackground=[("disabled", BG)], foreground=[("disabled", DIMMER)])
-
-    st.configure("TCombobox", fieldbackground=PANEL, background=BTN, foreground=TEXT,
-                 arrowcolor=TEXT, bordercolor=SEP, lightcolor=PANEL, darkcolor=PANEL,
-                 padding=(4, 2), arrowsize=12)
-    st.map("TCombobox",
-           fieldbackground=[("readonly", PANEL), ("disabled", BG)],
-           foreground=[("readonly", TEXT), ("disabled", DIMMER)],
-           selectbackground=[("readonly", PANEL)], selectforeground=[("readonly", TEXT)],
-           background=[("active", HOVER), ("pressed", TRACK)],
-           bordercolor=[("focus", ACCENT), ("hover", TRACK)],
-           arrowcolor=[("disabled", DIMMER), ("active", ACCENT)])
-    root.option_add("*TCombobox*Listbox.background", PANEL)
-    root.option_add("*TCombobox*Listbox.foreground", TEXT)
-    root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
-    root.option_add("*TCombobox*Listbox.selectForeground", "#111111")
-    root.option_add("*TCombobox*Listbox.font", FONT)
-    root.option_add("*TCombobox*Listbox.borderWidth", 0)
-
-    for w in ("TCheckbutton", "TRadiobutton"):
-        st.configure(w, background=BG, foreground=TEXT, indicatorbackground=PANEL,
-                     indicatorforeground=ACCENT, upperbordercolor=TRACK,
-                     lowerbordercolor=TRACK, indicatormargin=(0, 0, 6, 0), font=FONT)
-        st.map(w, background=[("active", BG)], foreground=[("active", ACCENT_HI), ("disabled", DIMMER)],
-               indicatorbackground=[("pressed", HOVER), ("selected", PANEL), ("active", HOVER)],
-               indicatorforeground=[("selected", ACCENT)],
-               upperbordercolor=[("active", ACCENT)], lowerbordercolor=[("active", ACCENT)])
-
-    st.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor=PANEL,
-                 bordercolor=SEP, lightcolor=ACCENT, darkcolor=ACCENT, thickness=6)
-    st.configure("Vertical.TScrollbar", background=BTN, troughcolor=PANEL, bordercolor=PANEL,
-                 lightcolor=BTN, darkcolor=BTN, arrowcolor=DIM, gripcount=0, arrowsize=11)
-    st.map("Vertical.TScrollbar", background=[("active", HOVER)], arrowcolor=[("active", ACCENT)])
+def clock(seconds):
+    """Seconds as m:ss."""
+    return "%d:%02d" % divmod(round(seconds), 60)
 
 
 class HelpBar:
@@ -385,14 +313,13 @@ class HelpBar:
 
     DEFAULT = "Hover over a control to see what it does."
 
-    def __init__(self, parent):
-        self.frame = tk.Frame(parent, bg=ACCENT)                 # orange left edge
-        inner = tk.Frame(self.frame, bg=PANEL, highlightthickness=1, highlightbackground=SEP)
-        inner.pack(fill="both", expand=True, padx=(2, 0))
-        self.label = tk.Label(inner, text=self.DEFAULT, justify="left", anchor="nw",
-                              bg=PANEL, fg=DIM, font=FONT, padx=10, pady=6, height=5)
+    def __init__(self, parent, px):
+        self.frame = theme.well(parent)
+        self.label = tk.Label(self.frame, text=self.DEFAULT, justify="left", anchor="nw", bg=PANEL,
+                              fg=DIM, font=FONT_HELP, padx=px(12), pady=px(8), height=5)
         self.label.pack(fill="both", expand=True)
-        self.label.bind("<Configure>", lambda e: self.label.configure(wraplength=max(200, e.width - 24)))
+        self.label.bind("<Configure>",
+                        lambda e: self.label.configure(wraplength=max(px(200), e.width - px(26))))
         self.job = None
 
     def attach(self, widget, key):
@@ -425,18 +352,6 @@ def tip(widget, key):
     return widget
 
 
-def extra_theme(root):
-    st = ttk.Style(root)
-    st.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT,
-                 bordercolor=SEP, lightcolor=PANEL, darkcolor=PANEL, rowheight=20, font=FONT)
-    st.map("Treeview", background=[("selected", "#3A2A18")], foreground=[("selected", TEXT)])
-    st.configure("Treeview.Heading", background=BG, foreground=DIM, bordercolor=SEP,
-                 lightcolor=BG, darkcolor=BG, relief="flat", font=FONT_B, padding=(4, 3))
-    st.map("Treeview.Heading", background=[("active", HOVER)], foreground=[("active", TEXT)])
-    st.configure("Small.TButton", padding=(8, 1))
-    st.configure("Clip.TLabel", foreground=TEXT, font=FONT_B)
-
-
 def png_photo(arr):
     """numpy RGB -> tk.PhotoImage without ImageTk."""
     buf = io.BytesIO()
@@ -447,8 +362,12 @@ def png_photo(arr):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title(f"RIFE Gapfill  v{GUI_VERSION}")
-        root.minsize(1240, 820)
+        root.title(f"RIFE Gapfill v{GUI_VERSION}")
+        scale, x, y, wide, high = fit(root)
+        self.px = lambda n: int(n * scale + 0.5)
+        theme.apply(root, self.px)
+        # The event list has a check box where a tree would have its arrow.
+        ttk.Style(root).configure("Flat.Treeview.Item", padding=(self.px(8), 0, 0, 0))
         self.q = queue.Queue()
         self.worker = None
         self.cancel_flag = threading.Event()
@@ -457,7 +376,8 @@ class App:
         self.current = None        # path shown in the review panel
         self.sel_event = None
         self.thumb_token = 0
-        self.thumb_imgs = []
+        self.unit = "frames"       # what the progress bar counts
+        self.step_start = self.job_start = time.monotonic()
 
         s = self.load_settings()
         rife = s.get("rife") or ""
@@ -482,13 +402,19 @@ class App:
         self.v_periodic = tk.BooleanVar(value=s.get("periodic", True))
         self.v_fillstatic = tk.BooleanVar(value=s.get("fill_static", True))
         self.v_period = tk.StringVar(value="")
-        self.v_status = tk.StringVar(value="READY")
-        self.v_clip = tk.StringVar(value="No clip selected")
-        self.v_summary = tk.StringVar(value="Add clips and click Analyze.")
-        self.v_count = tk.StringVar(value="")
+        self.v_clip = tk.StringVar()
+        self.v_summary = tk.StringVar()
+        self.v_count = tk.StringVar()
+        self.v_progress = tk.StringVar(value="No job running")
+        self.v_percent = tk.StringVar()
 
         self.build()
+        self.show_review()
         self.refresh_models()
+        width, height = min(self.px(WINDOW[0]), wide), min(self.px(WINDOW[1]), high)
+        root.geometry(f"{width}x{height}+{x + (wide - width) // 2}+{y + (high - height) // 2}")
+        root.minsize(min(self.px(SMALLEST[0]), wide), min(self.px(SMALLEST[1]), high))
+        theme.dark_titlebar(root)
         self.root.after(100, self.poll)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         missing = [t for t, v in (("rife", self.v_rife), ("ffmpeg", self.v_ffmpeg)) if not v.get()]
@@ -496,39 +422,43 @@ class App:
             self.root.after(400, lambda: self.offer_download(missing, startup=True))
 
     # ------------------------------------------------------------- layout
-    def section(self, parent, row, title, col=0):
-        hdr = ttk.Frame(parent)
-        hdr.grid(row=row, column=col, sticky="ew", pady=(10, 4))
-        hdr.columnconfigure(1, weight=1)
-        ttk.Label(hdr, text=title.upper(), style="Section.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Frame(hdr, style="Sep.TFrame", height=1).grid(row=0, column=1, sticky="ew", padx=(8, 0))
+    def section(self, parent, row, title):
+        """A section label with a rule to its right. Returns the frame for the section's rows."""
+        px = self.px
+        head = ttk.Frame(parent)
+        head.grid(row=row, column=0, sticky="ew", pady=(px(16) if row else 0, px(8)))
+        head.columnconfigure(1, weight=1)
+        ttk.Label(head, text=title.upper(), style="Section.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Frame(head, style="Sep.TFrame", height=1).grid(row=0, column=1, sticky="ew", padx=(px(8), 0))
         body = ttk.Frame(parent)
-        body.grid(row=row + 1, column=col, sticky="nsew", padx=(2, 0))
+        body.grid(row=row + 1, column=0, sticky="nsew")
         return body
 
     def build(self):
         global _help_bar
-        main = ttk.Frame(self.root, padding=(14, 10, 14, 12))
+        px = self.px
+        edge = px(16)
+
+        top = ttk.Frame(self.root, padding=(edge, px(10)))
+        top.pack(fill="x")
+        theme.wordmark(top, px, "RIFE Gapfill").pack(side="left")
+        ttk.Label(top, text=f"v{GUI_VERSION} · core v{core.VERSION}", style="Version.TLabel").pack(
+            side="left", padx=(px(10), 0))
+        self.token = ttk.Label(top, text="READY", style="Token.TLabel")
+        self.token.pack(side="right")
+        tk.Frame(self.root, bg=SEP, height=1).pack(fill="x")
+
+        main = ttk.Frame(self.root, padding=(edge, px(12), edge, edge))
         main.pack(fill="both", expand=True)
-        main.columnconfigure(0, weight=0, minsize=470)
+        main.columnconfigure(0, minsize=px(COLUMN_W))
         main.columnconfigure(1, weight=1)
-        main.rowconfigure(1, weight=1)
-
-        # header
-        top = ttk.Frame(main)
-        top.grid(row=0, column=0, columnspan=2, sticky="ew")
-        top.columnconfigure(2, weight=1)
-        ttk.Label(top, text="RIFE GAPFILL", style="Title.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(top, text=f"  v{GUI_VERSION} · core v{core.VERSION}", style="Ver.TLabel").grid(
-            row=0, column=1, sticky="sw", pady=(0, 2))
-        ttk.Label(top, textvariable=self.v_status, style="Status.TLabel").grid(row=0, column=3, sticky="e")
-
+        main.rowconfigure(0, weight=1)
         left = ttk.Frame(main)
-        left.grid(row=1, column=0, sticky="nsew", padx=(0, 18))
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, px(24)))
         left.columnconfigure(0, weight=1)
-        _help_bar = self.help = HelpBar(left)
+        _help_bar = self.help = HelpBar(left, px)
         right = ttk.Frame(main)
-        right.grid(row=1, column=1, sticky="nsew")
+        right.grid(row=0, column=1, sticky="nsew")
         right.columnconfigure(0, weight=1)
 
         self.build_left(left)
@@ -536,25 +466,31 @@ class App:
         self.mono_fields(main)
 
     def build_left(self, left):
+        px = self.px
+        pad = px(8)
+
         # source clips
         ff = self.section(left, 0, "Source clips")
         ff.columnconfigure(0, weight=1)
-        lbf = tk.Frame(ff, bg=PANEL, highlightthickness=1, highlightbackground=SEP)
+        lbf = theme.well(ff)
         lbf.grid(row=0, column=0, rowspan=3, sticky="nsew")
         lbf.columnconfigure(0, weight=1)
-        self.lb = tk.Listbox(lbf, height=5, selectmode="extended", bg=PANEL, fg=TEXT,
-                             selectbackground=ACCENT, selectforeground="#111111",
+        lbf.rowconfigure(0, weight=1)
+        self.lb = tk.Listbox(lbf, height=4, selectmode="extended", bg=PANEL, fg=TEXT,
+                             selectbackground=SELECTED, selectforeground=TEXT,
                              highlightthickness=0, borderwidth=0, activestyle="none",
                              font=FONT, exportselection=False)
-        self.lb.grid(row=0, column=0, sticky="nsew", padx=4, pady=3)
+        self.lb.grid(row=0, column=0, sticky="nsew", padx=px(6), pady=px(4))
         sb = ttk.Scrollbar(lbf, orient="vertical", command=self.lb.yview)
         sb.grid(row=0, column=1, sticky="ns")
         self.lb.configure(yscrollcommand=sb.set)
         self.lb.bind("<<ListboxSelect>>", lambda e: self.on_clip_select())
         tip(self.lb, "files")
-        tip(ttk.Button(ff, text="Add…", command=self.add_files), "add").grid(row=0, column=1, sticky="ew", padx=(8, 0))
-        tip(ttk.Button(ff, text="Remove", command=self.remove_files), "remove").grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=3)
-        tip(ttk.Button(ff, text="Clear", command=self.clear_files), "clear").grid(row=2, column=1, sticky="new", padx=(8, 0))
+        for row, (text, command, key) in enumerate((("Add…", self.add_files, "add"),
+                                                    ("Remove", self.remove_files, "remove"),
+                                                    ("Clear", self.clear_files, "clear"))):
+            tip(ttk.Button(ff, text=text, command=command), key).grid(
+                row=row, column=1, sticky="ew", padx=(pad, 0), pady=(pad if row else 0, 0))
 
         # output
         of = self.section(left, 2, "Output")
@@ -562,39 +498,43 @@ class App:
         tip(ttk.Radiobutton(of, text="Next to source", variable=self.v_outmode, value="source"),
             "out_source").grid(row=0, column=0, columnspan=2, sticky="w")
         tip(ttk.Radiobutton(of, text="Folder", variable=self.v_outmode, value="folder"),
-            "out_folder").grid(row=0, column=2, sticky="w", padx=(14, 6))
+            "out_folder").grid(row=0, column=2, sticky="w", padx=(px(16), pad))
         tip(ttk.Entry(of, textvariable=self.v_outdir, width=10), "outdir").grid(row=0, column=3, sticky="ew")
-        tip(ttk.Button(of, text="…", width=3, command=self.pick_outdir), "browse").grid(row=0, column=4, padx=(6, 0))
-        ttk.Label(of, text="Frame rate", style="Dim.TLabel").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        tip(ttk.Button(of, text="Browse…", command=self.pick_outdir), "browse").grid(
+            row=0, column=4, sticky="ew", padx=(pad, 0))
+        ttk.Label(of, text="Frame rate", style="Dim.TLabel").grid(row=1, column=0, sticky="w", pady=(pad, 0))
         cb = tip(ttk.Combobox(of, textvariable=self.v_fps, values=list(FPS_CHOICES),
                               state="readonly", width=29), "fps")
-        cb.grid(row=1, column=1, columnspan=3, sticky="w", pady=(8, 0), padx=(10, 0))
+        cb.grid(row=1, column=1, columnspan=3, sticky="w", pady=(pad, 0), padx=(px(12), 0))
         cb.bind("<<ComboboxSelected>>", lambda e: self.update_custom())
         self.e_custom = tip(ttk.Entry(of, textvariable=self.v_fps_custom, width=7), "fps_custom")
-        self.e_custom.grid(row=1, column=4, sticky="e", pady=(8, 0), padx=(6, 0))
+        self.e_custom.grid(row=1, column=4, sticky="ew", pady=(pad, 0), padx=(pad, 0))
         self.update_custom()
-        ttk.Label(of, text="Codec", style="Dim.TLabel").grid(row=2, column=0, sticky="w", pady=(4, 0))
+        ttk.Label(of, text="Codec", style="Dim.TLabel").grid(row=2, column=0, sticky="w", pady=(pad, 0))
         tip(ttk.Combobox(of, textvariable=self.v_prores, values=list(PRORES_CHOICES),
                          state="readonly", width=29), "codec").grid(
-            row=2, column=1, columnspan=3, sticky="w", pady=(4, 0), padx=(10, 0))
+            row=2, column=1, columnspan=3, sticky="w", pady=(pad, 0), padx=(px(12), 0))
 
         # tools
         tf = self.section(left, 4, "Tools")
         tf.columnconfigure(1, weight=1)
         ttk.Label(tf, text="RIFE", style="Dim.TLabel").grid(row=0, column=0, sticky="w")
-        tip(ttk.Entry(tf, textvariable=self.v_rife, width=10), "rife").grid(row=0, column=1, sticky="ew", padx=(10, 0))
-        tip(ttk.Button(tf, text="…", width=3, command=self.pick_rife), "browse").grid(row=0, column=2, padx=(6, 0))
+        tip(ttk.Entry(tf, textvariable=self.v_rife, width=10), "rife").grid(
+            row=0, column=1, sticky="ew", padx=(px(12), 0))
+        tip(ttk.Button(tf, text="Browse…", command=self.pick_rife), "browse").grid(row=0, column=2, padx=(pad, 0))
         self.b_dl = tip(ttk.Button(tf, text="Download…", command=lambda: self.offer_download(["rife"])), "download")
-        self.b_dl.grid(row=0, column=3, padx=(6, 0))
-        ttk.Label(tf, text="Model", style="Dim.TLabel").grid(row=1, column=0, sticky="w", pady=4)
+        self.b_dl.grid(row=0, column=3, padx=(pad, 0))
+        ttk.Label(tf, text="Model", style="Dim.TLabel").grid(row=1, column=0, sticky="w", pady=(pad, 0))
         self.cb_model = tip(ttk.Combobox(tf, textvariable=self.v_model, width=16), "model")
-        self.cb_model.grid(row=1, column=1, sticky="w", padx=(10, 0), pady=4)
-        ttk.Label(tf, text="ffmpeg", style="Dim.TLabel").grid(row=2, column=0, sticky="w")
-        tip(ttk.Entry(tf, textvariable=self.v_ffmpeg, width=10), "ffmpeg").grid(row=2, column=1, sticky="ew", padx=(10, 0))
-        tip(ttk.Button(tf, text="…", width=3, command=self.pick_ffmpeg), "browse").grid(row=2, column=2, padx=(6, 0))
+        self.cb_model.grid(row=1, column=1, sticky="w", padx=(px(12), 0), pady=(pad, 0))
+        ttk.Label(tf, text="ffmpeg", style="Dim.TLabel").grid(row=2, column=0, sticky="w", pady=(pad, 0))
+        tip(ttk.Entry(tf, textvariable=self.v_ffmpeg, width=10), "ffmpeg").grid(
+            row=2, column=1, sticky="ew", padx=(px(12), 0), pady=(pad, 0))
+        tip(ttk.Button(tf, text="Browse…", command=self.pick_ffmpeg), "browse").grid(
+            row=2, column=2, padx=(pad, 0), pady=(pad, 0))
         self.b_dlff = tip(ttk.Button(tf, text="Download…", command=lambda: self.offer_download(["ffmpeg"])),
                           "download_ffmpeg")
-        self.b_dlff.grid(row=2, column=3, padx=(6, 0))
+        self.b_dlff.grid(row=2, column=3, padx=(pad, 0), pady=(pad, 0))
 
         # detection
         df = self.section(left, 6, "Detection")
@@ -604,50 +544,58 @@ class App:
                   ("Period", self.v_period, "period", "auto")]
         for k, (lab, var, key, unit) in enumerate(fields):
             r, c = divmod(k, 2)
+            above = (pad if r else 0, 0)
             tip(ttk.Label(df, text=lab, style="Dim.TLabel"), key).grid(
-                row=r, column=c * 3, sticky="w", padx=(0 if c == 0 else 18, 8), pady=2)
-            tip(ttk.Entry(df, textvariable=var, width=5), key).grid(row=r, column=c * 3 + 1, sticky="w", pady=2)
-            ttk.Label(df, text=unit, style="Ver.TLabel").grid(row=r, column=c * 3 + 2, sticky="w", padx=(4, 0))
+                row=r, column=c * 3, sticky="w", padx=(px(16) if c else 0, pad), pady=above)
+            tip(ttk.Entry(df, textvariable=var, width=5), key).grid(row=r, column=c * 3 + 1, sticky="w", pady=above)
+            ttk.Label(df, text=unit, style="Status.TLabel").grid(
+                row=r, column=c * 3 + 2, sticky="w", padx=(px(6), 0), pady=above)
         chk = ttk.Frame(df)
-        chk.grid(row=2, column=0, columnspan=6, sticky="w", pady=(6, 0))
+        chk.grid(row=2, column=0, columnspan=6, sticky="w", pady=(px(12), 0))
         tip(ttk.Checkbutton(chk, text="Repeats", variable=self.v_repeats), "repeats").pack(side="left")
-        tip(ttk.Checkbutton(chk, text="Periodic grid", variable=self.v_periodic), "periodic").pack(side="left", padx=(16, 0))
-        tip(ttk.Checkbutton(chk, text="Fill stills", variable=self.v_fillstatic), "fill_static").pack(side="left", padx=(16, 0))
+        tip(ttk.Checkbutton(chk, text="Periodic grid", variable=self.v_periodic), "periodic").pack(
+            side="left", padx=(px(16), 0))
+        tip(ttk.Checkbutton(chk, text="Fill stills", variable=self.v_fillstatic), "fill_static").pack(
+            side="left", padx=(px(16), 0))
 
-        # help + actions
-        self.help.frame.grid(row=8, column=0, sticky="ew", pady=(14, 0))
+        # help, actions, progress, log
+        self.help.frame.grid(row=8, column=0, sticky="ew", pady=(px(16), 0))
         af = ttk.Frame(left)
-        af.grid(row=9, column=0, sticky="ew", pady=(12, 0))
-        af.columnconfigure(3, weight=1)
+        af.grid(row=9, column=0, sticky="ew", pady=(px(12), 0))
         self.b_an = tip(ttk.Button(af, text="Analyze", command=lambda: self.start(False)), "analyze")
-        self.b_an.grid(row=0, column=0)
+        self.b_an.pack(side="left")
         self.b_go = tip(ttk.Button(af, text="Render", style="Accent.TButton",
                                    command=lambda: self.start(True)), "render")
-        self.b_go.grid(row=0, column=1, padx=6)
+        self.b_go.pack(side="left", padx=pad)
         self.b_cancel = tip(ttk.Button(af, text="Cancel", command=self.cancel, state="disabled"), "cancel")
-        self.b_cancel.grid(row=0, column=2)
-        self.pb = ttk.Progressbar(af, mode="determinate")
-        self.pb.grid(row=0, column=3, sticky="ew", padx=(12, 0))
-        lf = tk.Frame(left, bg=PANEL, highlightthickness=1, highlightbackground=SEP)
-        lf.grid(row=10, column=0, sticky="nsew", pady=(12, 0))
+        self.b_cancel.pack(side="left")
+        self.bar = theme.Progress(left, px)
+        self.bar.grid(row=10, column=0, sticky="ew", pady=(px(12), 0))
+        pf = ttk.Frame(left)
+        pf.grid(row=11, column=0, sticky="ew", pady=(px(4), 0))
+        ttk.Label(pf, textvariable=self.v_progress, style="Status.TLabel").pack(side="left")
+        ttk.Label(pf, textvariable=self.v_percent, style="Status.TLabel").pack(side="right")
+        lf = theme.well(left)
+        lf.grid(row=12, column=0, sticky="nsew", pady=(pad, 0))
         lf.rowconfigure(0, weight=1)
         lf.columnconfigure(0, weight=1)
-        self.log = tk.Text(lf, height=7, width=40, bg=PANEL, fg=TEXT, insertbackground=TEXT,
+        self.log = tk.Text(lf, height=3, width=40, bg=PANEL, fg=DIM, insertbackground=TEXT,
                            selectbackground=TRACK, selectforeground=TEXT, borderwidth=0,
-                           highlightthickness=0, font=FONT, padx=8, pady=6, wrap="word",
-                           state="disabled")
+                           highlightthickness=0, font=FONT_SMALL, padx=px(12), pady=px(8),
+                           spacing1=px(2), wrap="word", state="disabled")
         self.log.grid(row=0, column=0, sticky="nsew")
         lsb = ttk.Scrollbar(lf, orient="vertical", command=self.log.yview)
         lsb.grid(row=0, column=1, sticky="ns")
         self.log.configure(yscrollcommand=lsb.set)
-        self.log.tag_configure("err", foreground=ERR)
-        self.log.tag_configure("ok", foreground=ACCENT)
-        self.log.tag_configure("head", foreground=TEXT, font=FONT_B)
-        self.log.tag_configure("dim", foreground=DIM)
+        self.log.tag_configure("err", foreground=ERROR)
+        self.log.tag_configure("ok", foreground=OK)
+        self.log.tag_configure("head", foreground=TEXT)
         tip(self.log, "log")
-        left.rowconfigure(10, weight=1)
+        left.rowconfigure(12, weight=1)
 
     def build_right(self, right):
+        px = self.px
+        pad = px(8)
         rv = self.section(right, 0, "Review")
         rv.columnconfigure(0, weight=1)
         right.rowconfigure(1, weight=1)
@@ -655,32 +603,34 @@ class App:
         hdr = ttk.Frame(rv)
         hdr.grid(row=0, column=0, sticky="ew")
         hdr.columnconfigure(0, weight=1)
-        ttk.Label(hdr, textvariable=self.v_clip, style="Clip.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(hdr, textvariable=self.v_clip).grid(row=0, column=0, sticky="w")
         ttk.Label(hdr, textvariable=self.v_count, style="Dim.TLabel").grid(row=0, column=1, sticky="e")
         ttk.Label(rv, textvariable=self.v_summary, style="Dim.TLabel", justify="left").grid(
-            row=1, column=0, sticky="w", pady=(2, 6))
+            row=1, column=0, sticky="w", pady=(px(4), pad))
 
-        cf = tk.Frame(rv, bg=PANEL, highlightthickness=1, highlightbackground=SEP)
+        cf = theme.well(rv)
         cf.grid(row=2, column=0, sticky="ew")
-        self.canvas = tk.Canvas(cf, height=120, bg=PANEL, highlightthickness=0, borderwidth=0,
+        self.canvas = tk.Canvas(cf, height=px(120), bg=PANEL, highlightthickness=0, borderwidth=0,
                                 cursor="hand2")
         self.canvas.pack(fill="x", expand=True)
         self.canvas.bind("<Configure>", lambda e: self.draw_timeline())
         self.canvas.bind("<Button-1>", self.on_canvas_click)
         tip(self.canvas, "timeline")
 
-        tf = tk.Frame(rv, bg=PANEL, highlightthickness=1, highlightbackground=SEP)
-        tf.grid(row=3, column=0, sticky="nsew", pady=(8, 0))
+        tf = theme.well(rv)
+        tf.grid(row=3, column=0, sticky="nsew", pady=(pad, 0))
         rv.rowconfigure(3, weight=1)
         tf.columnconfigure(0, weight=1)
         tf.rowconfigure(0, weight=1)
-        cols = ("on", "frame", "tc", "type", "conf", "note")
-        self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="extended", height=14)
-        for c, txt, w, anc in (("on", "", 34, "center"), ("frame", "FRAME", 62, "e"),
-                               ("tc", "TIMECODE", 100, "w"), ("type", "TYPE", 110, "w"),
-                               ("conf", "CONF", 52, "e"), ("note", "NOTE", 300, "w")):
-            self.tree.heading(c, text=txt)
-            self.tree.column(c, width=w, minwidth=w if c != "note" else 120, anchor=anc,
+        cols = ("frame", "tc", "type", "conf", "note")
+        self.tree = ttk.Treeview(tf, columns=cols, show="tree headings", selectmode="extended",
+                                 height=6, style="Flat.Treeview")
+        self.tree.column("#0", width=px(30), minwidth=px(30), stretch=False)   # the check box
+        for c, txt, w, anc in (("frame", "Frame", 64, "e"), ("tc", "Timecode", 112, "w"),
+                               ("type", "Type", 160, "w"), ("conf", "Conf", 56, "e"),
+                               ("note", "Note", 300, "w")):
+            self.tree.heading(c, text=txt.upper(), anchor=anc)
+            self.tree.column(c, width=px(w), minwidth=px(w if c != "note" else 120), anchor=anc,
                              stretch=(c == "note"))
         self.tree.grid(row=0, column=0, sticky="nsew")
         tsb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
@@ -695,35 +645,33 @@ class App:
         tip(self.tree, "events")
 
         bf = ttk.Frame(rv)
-        bf.grid(row=4, column=0, sticky="ew", pady=(6, 0))
-        self.b_all = tip(ttk.Button(bf, text="Tick all", style="Small.TButton",
-                                    command=lambda: self.set_ticks("all")), "all")
+        bf.grid(row=4, column=0, sticky="ew", pady=(pad, 0))
+        self.b_all = tip(ttk.Button(bf, text="Tick all", command=lambda: self.set_ticks("all")), "all")
         self.b_all.pack(side="left")
-        self.b_none = tip(ttk.Button(bf, text="Untick all", style="Small.TButton",
-                                     command=lambda: self.set_ticks("none")), "none")
-        self.b_none.pack(side="left", padx=6)
-        self.b_auto = tip(ttk.Button(bf, text="Tick by confidence", style="Small.TButton",
-                                     command=lambda: self.set_ticks("auto")), "auto")
+        self.b_none = tip(ttk.Button(bf, text="Untick all", command=lambda: self.set_ticks("none")), "none")
+        self.b_none.pack(side="left", padx=pad)
+        self.b_auto = tip(ttk.Button(bf, text="Tick by confidence", command=lambda: self.set_ticks("auto")),
+                          "auto")
         self.b_auto.pack(side="left")
 
         th = ttk.Frame(rv)
-        th.grid(row=5, column=0, sticky="ew", pady=(10, 0))
+        th.grid(row=5, column=0, sticky="ew", pady=(px(12), 0))
+        self.thumb_w = px(THUMB_W)
+        self.thumb_h = self.thumb_w * 9 // 16
         self.thumb_labels, self.thumb_caps = [], []
         for k in range(3):
-            fr = tk.Frame(th, bg=PANEL, highlightthickness=1, highlightbackground=SEP)
-            fr.grid(row=0, column=k, padx=(0 if k == 0 else 8, 0), sticky="nw")
-            lab = tk.Label(fr, bg=PANEL, width=THUMB_W, height=int(THUMB_W * 9 / 16),
+            fr = theme.well(th)
+            fr.grid(row=0, column=k, padx=(pad if k else 0, 0), sticky="nw")
+            lab = tk.Label(fr, bg=PANEL, fg=DIM, font=FONT_BODY, compound="center",
+                           wraplength=self.thumb_w - px(32), width=self.thumb_w, height=self.thumb_h,
                            bd=0, highlightthickness=0)
-            img = tk.PhotoImage(width=THUMB_W, height=int(THUMB_W * 9 / 16))
-            lab.configure(image=img)
-            lab.image = img
             lab.pack()
-            cap = tk.Label(fr, text="", bg=PANEL, fg=DIM, font=FONT, anchor="w", padx=6, pady=2)
+            cap = tk.Label(fr, text="", bg=PANEL, fg=DIM, font=FONT_SMALL, anchor="w", padx=px(8), pady=px(4))
             cap.pack(fill="x")
             tip(lab, "thumbs")
             self.thumb_labels.append(lab)
             self.thumb_caps.append(cap)
-
+        self.clear_thumbs()
 
     def mono_fields(self, w):
         """ttk Entry/Combobox ignore the style font; set it per widget."""
@@ -731,6 +679,10 @@ class App:
             if isinstance(c, (ttk.Entry, ttk.Combobox)):
                 c.configure(font=FONT)
             self.mono_fields(c)
+
+    def ask(self, title, text, buttons=("OK",), details=""):
+        """A message in the app's own dialog. Returns the text of the button that was clicked."""
+        return theme.dialog(self.root, self.px, title, text, buttons, details)
 
     # ------------------------------------------------------------ review
     def an(self):
@@ -748,35 +700,35 @@ class App:
         self.tree.delete(*self.tree.get_children())
         self.sel_event = None
         self.clear_thumbs()
+        # The summary always takes two lines, so the list below it stays put.
         if not self.current:
             self.v_clip.set("No clip selected")
-            self.v_summary.set("Add clips and click Analyze.")
+            self.v_summary.set("Add clips and click Analyze.\n")
             self.v_count.set("")
         elif not an:
             self.v_clip.set(os.path.basename(self.current))
-            self.v_summary.set("Not analysed yet. Click Analyze.")
+            self.v_summary.set("Not analyzed yet. Click Analyze.\n")
             self.v_count.set("")
         else:
             self.v_clip.set(os.path.basename(self.current))
             for idx, e in enumerate(an["events"]):
-                self.tree.insert("", "end", iid=str(idx), values=self.row_values(an, e),
-                                 tags=self.row_tags(e))
+                self.tree.insert("", "end", iid=str(idx), **self.row(an, e))
             self.update_summary()
         self.draw_timeline()
 
-    def row_values(self, an, e):
-        on = "" if e.kind in ("cut",) else ("[x]" if e.apply else "[ ]")
+    def row(self, an, e):
+        """Check box, cells and color of one event in the list."""
         tc = core.frames_to_tc(e.frame, an["fps"], an["info"].get("timecode"))
         conf = "" if e.kind == "cut" else f"{e.conf:.2f}"
-        note = e.note + ("  [grid]" if e.grid else "")
-        return (on, e.frame, tc, e.label(), conf, note)
-
-    def row_tags(self, e):
-        if e.kind == "cut" or e.kind == "long":
-            return ("cut",)
-        if not e.apply:
-            return ("off",)
-        return ("rep",) if e.kind == "repeat" else ()
+        note = e.note + (" · on grid" if e.grid else "")
+        if e.kind in ("cut", "long"):
+            tags = ("cut",)
+        elif not e.apply:
+            tags = ("off",)
+        else:
+            tags = ("rep",) if e.kind == "repeat" else ()
+        box = theme.tick(self.root, e.apply) if e.kind in ("missing", "repeat") else ""
+        return {"image": box, "values": (e.frame, tc, e.label(), conf, note), "tags": tags}
 
     def update_summary(self):
         an = self.an()
@@ -786,18 +738,17 @@ class App:
         on = [e for e in ev if e.apply]
         ins = sum(e.count for e in on if e.kind == "missing")
         rep = sum(1 for e in on if e.kind == "repeat")
-        self.v_summary.set(core.summary(an).replace("\n  ", "\n"))
-        self.v_count.set(f"{an['n']} -> {core.out_count(an)} frames   +{ins} interpolated  -{rep} repeats")
+        text = core.summary(an).replace("\n  ", "\n")
+        self.v_summary.set(text if "\n" in text else text + "\n")
+        self.v_count.set(f"{an['n']:,} to {core.out_count(an):,} frames · +{ins} interpolated · -{rep} repeats")
 
     def refresh_row(self, idx):
         an = self.an()
-        e = an["events"][idx]
-        self.tree.item(str(idx), values=self.row_values(an, e), tags=self.row_tags(e))
+        self.tree.item(str(idx), **self.row(an, an["events"][idx]))
 
     def on_tree_click(self, ev):
-        if self.tree.identify_region(ev.x, ev.y) != "cell":
-            return
-        if self.tree.identify_column(ev.x) != "#1":
+        """A click on a check box ticks or unticks that event."""
+        if self.tree.identify_region(ev.x, ev.y) != "tree":
             return
         row = self.tree.identify_row(ev.y)
         if row:
@@ -847,47 +798,49 @@ class App:
     def select_event(self, idx):
         self.tree.selection_set(str(idx))
         self.tree.focus(str(idx))
-        def centre():
+
+        def center():
             kids = self.tree.get_children()
             if kids:
                 self.tree.yview_moveto(max(0.0, (idx - 6) / len(kids)))
-        self.root.after_idle(centre)
+        self.root.after_idle(center)
 
     # timeline -------------------------------------------------------
     def tl_geom(self):
         w = max(self.canvas.winfo_width(), 100)
         h = max(self.canvas.winfo_height(), 60)
-        return w, h, 10, 10
+        return w, h, self.px(10), self.px(10)
 
     def draw_timeline(self):
         c = self.canvas
         c.delete("all")
         an = self.an()
-        w, h, px, py = self.tl_geom()
+        w, h, mx, my = self.tl_geom()
         if not an:
-            c.create_text(w // 2, h // 2, text="Motion timeline appears here after analysis",
-                          fill=DIMMER, font=FONT)
+            c.create_text(w // 2, h // 2, text="The motion timeline appears here after analysis.",
+                          fill=DIM, font=FONT_BODY)
             return
+        px = self.px
         n = max(an["n"], 2)
-        top, bot = py + 14, h - py
+        top, bot = my + px(14), h - my
         ymax = 4.0
 
         def X(i):
-            return px + (w - 2 * px) * i / (n - 1)
+            return mx + (w - 2 * mx) * i / (n - 1)
 
         def Y(r):
             return bot - (bot - top) * min(r, ymax) / ymax
 
-        c.create_line(px, Y(1.0), w - px, Y(1.0), fill=SEP)
+        c.create_line(mx, Y(1.0), w - mx, Y(1.0), fill=SEP)
         try:
             thr = float(self.v_gap.get())
         except ValueError:
             thr = 1.5
-        c.create_line(px, Y(thr), w - px, Y(thr), fill=DIMMER, dash=(3, 3))
-        c.create_text(w - px, Y(thr) - 7, text=f"{thr:g}x", fill=DIMMER, font=(FONT_FAMILY, 7), anchor="e")
+        c.create_line(mx, Y(thr), w - mx, Y(thr), fill=DIMMER, dash=(3, 3))
+        c.create_text(w - mx, Y(thr) - px(8), text=f"{thr:g}×", fill=DIM, font=FONT_LABEL, anchor="e")
 
         ratio, judge = an["stats"]["ratio"], an["stats"]["judge"]
-        cols = int(w - 2 * px)
+        cols = int(w - 2 * mx)
         per = n / max(cols, 1)
         for xcol in range(cols):
             a, b = int(xcol * per), int((xcol + 1) * per) + 1
@@ -895,37 +848,43 @@ class App:
             if not seg:
                 continue
             r = max(seg)
-            c.create_line(px + xcol, Y(0), px + xcol, Y(r), fill=TRACK if r < thr else "#6A5A48")
+            c.create_line(mx + xcol, Y(0), mx + xcol, Y(r), fill=TRACK if r < thr else FIELD_LINE)
 
+        # Ticked events are lit: amber for missing frames, blue for repeats. Unticked ones are faint.
+        half = px(4)
         for idx, e in enumerate(an["events"]):
             x = X(e.frame)
             if e.kind == "missing":
-                col = ACCENT if e.apply else "#7A4A16"
+                col = ACCENT if e.apply else theme.mix(ACCENT, PANEL, 0.4)
             elif e.kind == "repeat":
-                col = REPEAT if e.apply else "#24506E"
+                col = REPEAT if e.apply else theme.mix(REPEAT, PANEL, 0.4)
             else:
                 col = DIM
-            c.create_line(x, top - 2, x, bot, fill=col, width=1)
-            c.create_polygon(x - 4, py, x + 4, py, x, py + 7, fill=col, outline="")
+            c.create_line(x, top - px(2), x, bot, fill=col, width=1)
+            c.create_polygon(x - half, my, x + half, my, x, my + px(7), fill=col, outline="")
             if idx == self.sel_event:
-                c.create_rectangle(x - 5, py - 2, x + 5, bot + 2, outline=TEXT)
+                c.create_rectangle(x - half - 1, my - px(2), x + half + 1, bot + px(2), outline=TEXT)
 
     def on_canvas_click(self, ev):
         an = self.an()
         if not an or not an["events"]:
             return
-        w, h, px, py = self.tl_geom()
+        w, h, mx, my = self.tl_geom()
         n = max(an["n"], 2)
-        frame = (ev.x - px) / max(w - 2 * px, 1) * (n - 1)
+        frame = (ev.x - mx) / max(w - 2 * mx, 1) * (n - 1)
         idx = min(range(len(an["events"])), key=lambda k: abs(an["events"][k].frame - frame))
         self.select_event(idx)
 
     # thumbnails -----------------------------------------------------
+    def set_thumb(self, k, image=None, text=""):
+        """Show a frame in thumbnail k, or words on an empty one."""
+        image = image or tk.PhotoImage(width=self.thumb_w, height=self.thumb_h)
+        self.thumb_labels[k].configure(image=image, text=text)
+        self.thumb_labels[k].image = image   # kept here so it is not garbage-collected
+
     def clear_thumbs(self):
-        for lab, cap in zip(self.thumb_labels, self.thumb_caps):
-            img = tk.PhotoImage(width=THUMB_W, height=int(THUMB_W * 9 / 16))
-            lab.configure(image=img)
-            lab.image = img
+        for k, cap in enumerate(self.thumb_caps):
+            self.set_thumb(k, text="Select an event to see the frames around it." if k == 1 else "")
             cap.configure(text="")
 
     def load_thumbs(self, an, e):
@@ -938,14 +897,15 @@ class App:
             frames = [e.frame - 1, e.frame, e.frame + 1]
             caps = ["before", "repeat" if e.kind == "repeat" else "after cut", "after"]
         ff = self.v_ffmpeg.get().strip() or core.find_tool("ffmpeg")
-        for cap, n, txt in zip(self.thumb_caps, frames, caps):
-            cap.configure(text=f"{n}  {txt}" if 0 <= n < an["n"] else "")
+        for k, (cap, n, txt) in enumerate(zip(self.thumb_caps, frames, caps)):
+            self.thumb_labels[k].configure(text="")
+            cap.configure(text=f"{n} · {txt}" if 0 <= n < an["n"] else "")
 
         def work():
             for k, n in enumerate(frames):
                 if token != self.thumb_token:
                     return
-                arr = core.extract_frame(an["path"], n, an["fps"], ff, THUMB_W) if 0 <= n < an["n"] else None
+                arr = core.extract_frame(an["path"], n, an["fps"], ff, self.thumb_w) if 0 <= n < an["n"] else None
                 self.q.put(("thumb", (token, k, arr)))
         threading.Thread(target=work, daemon=True).start()
 
@@ -1008,6 +968,7 @@ class App:
             self.v_ffmpeg.set(p)
 
     def write_log(self, text):
+        """Clip names and other headings are bright, results green, errors red, the rest muted."""
         s = text.strip()
         if "ERROR" in s:
             tag = "err"
@@ -1015,8 +976,6 @@ class App:
             tag = "ok"
         elif text and not text.startswith(" "):
             tag = "head"
-        elif s.startswith("from ") or s.startswith("CSV:") or s.startswith("periodic"):
-            tag = "dim"
         else:
             tag = None
         self.log.configure(state="normal")
@@ -1063,15 +1022,17 @@ class App:
     # ------------------------------------------------------------- worker
     def start(self, do_render):
         if not self.files:
-            messagebox.showinfo("RIFE Gapfill", "Add one or more clips first.")
+            self.ask("No clips", "There are no clips in the list. Add one or more clips first.")
             return
         try:
             opt = self.make_options()
         except ValueError:
-            messagebox.showerror("RIFE Gapfill", "Check the numeric fields.")
+            self.ask("Check the numbers", "A field that needs a number holds something else. "
+                     "Check the detection settings and the custom frame rate.")
             return
         if self.v_outmode.get() == "folder" and not os.path.isdir(self.v_outdir.get()):
-            messagebox.showerror("RIFE Gapfill", "Output folder does not exist.")
+            self.ask("Output folder not found", "The output folder does not exist. "
+                     "Choose another one with Browse…, or switch to Next to source.")
             return
         self.save_settings()
         self.cancel_flag.clear()
@@ -1086,12 +1047,13 @@ class App:
         cancel = self.cancel_flag.is_set
         prog = lambda i, t: self.q.put(("progress", (i, t)))
         n = len(files)
+        errors, canceled = 0, False
         for k, path in enumerate(files, 1):
-            self.q.put(("progress", (0, 1)))
+            count = f" {k}/{n}" if n > 1 else ""
             try:
                 an = self.results.get(path)
                 if not do_render or an is None:
-                    self.q.put(("status", f"ANALYSING {k}/{n}"))
+                    self.q.put(("step", ("ANALYZING" + count, "frames")))
                     if an is not None:
                         core.resolve_tools(opt)
                         events, stats = core.classify(an["m"], opt, an["fps"])
@@ -1101,33 +1063,36 @@ class App:
                         log("  " + core.summary(an))
                     else:
                         an = core.analyze(path, opt, log=log, cancel=cancel, progress=prog)
-                    self.q.put(("analysed", (path, an)))
+                    self.q.put(("analyzed", (path, an)))
                 if do_render:
-                    self.q.put(("status", f"RENDERING {k}/{n}"))
+                    self.q.put(("step", ("RENDERING" + count, "frames")))
                     out = core.default_output(path, core.out_fps_for(an, opt), outdir)
                     core.render(an, out, opt, log=log, progress=prog, cancel=cancel)
                     log(f"  done: {out}")
             except core.Cancelled:
-                log("  cancelled")
+                log("  canceled")
+                canceled = True
                 break
             except Exception as e:
                 log(f"  ERROR: {e}")
+                errors += 1
             log("")
-        self.q.put(("done", None))
+        self.q.put(("done", ("Render" if do_render else "Analysis", errors, canceled)))
 
     def offer_download(self, which, startup=False):
         if self.worker and self.worker.is_alive():
             return
         dest = download_dir()
-        names = {"rife": "RIFE (rife-ncnn-vulkan, a few hundred MB, all models)",
-                 "ffmpeg": "ffmpeg + ffprobe (Gyan's release essentials build, about 110 MB)"}
-        msg = ""
+        facts = {"rife": "RIFE: rife-ncnn-vulkan with all models, a few hundred MB",
+                 "ffmpeg": "ffmpeg and ffprobe: Gyan's release essentials build, about 110 MB"}
+        tools = " and ".join("RIFE" if w == "rife" else "ffmpeg" for w in which)
+        text = f"Download {tools} now?"
         if startup:
-            msg = "Not found on this computer:\n" + "\n".join("  - " + names[w] for w in which) + "\n\n"
-        msg += ("Download " + (" and ".join(names[w].split(" (")[0] for w in which)) + " now?\n\n"
-                + ("" if startup else names[which[0]] + "\n\n")
-                + f"Saved to:\n{dest}")
-        if not messagebox.askyesno("RIFE Gapfill", msg):
+            one = len(which) == 1
+            text = (f"{tools} {'was' if one else 'were'} not found on this computer. "
+                    f"Download {'it' if one else 'them'} now?")
+        details = "\n".join([facts[w] for w in which] + [f"Saved to {dest}"])
+        if self.ask(f"Download {tools}", text, ("Download", "Not now"), details) != "Download":
             return
         self.cancel_flag.clear()
         self.set_busy(True)
@@ -1137,48 +1102,93 @@ class App:
     def run_download(self, dest, which):
         log = lambda t: self.q.put(("log", t))
         prog = lambda i, t: self.q.put(("progress", (i, t)))
+        errors, canceled = 0, False
         for w in which:
-            self.q.put(("status", "DOWNLOADING " + ("RIFE" if w == "rife" else "FFMPEG")))
+            self.q.put(("step", ("DOWNLOADING " + ("RIFE" if w == "rife" else "FFMPEG"), "MB")))
             try:
                 if w == "rife":
                     self.q.put(("rife", download_rife(dest, log, prog, self.cancel_flag.is_set)))
                 else:
                     self.q.put(("ffmpeg", download_ffmpeg(dest, log, prog, self.cancel_flag.is_set)))
             except core.Cancelled:
-                log("  download cancelled")
+                log("  download canceled")
+                canceled = True
                 break
             except Exception as e:
                 log(f"  ERROR: download failed: {e}")
+                errors += 1
                 if w == "rife":
-                    log("  Manual download: github.com/nihui/rife-ncnn-vulkan/releases, then use the … button")
+                    log("  Manual download: github.com/nihui/rife-ncnn-vulkan/releases, "
+                        "then choose the exe with Browse…")
                 else:
                     log("  Manual install: winget install Gyan.FFmpeg, or gyan.dev/ffmpeg/builds")
             log("")
-        self.q.put(("done", None))
+        self.q.put(("done", ("Download", errors, canceled)))
 
     def cancel(self):
         self.cancel_flag.set()
-        self.v_status.set("CANCELLING")
+        self.set_token("CANCELING")
+
+    def set_token(self, text):
+        """The status in the header: muted at rest, lit while a job runs."""
+        self.token.configure(text=text, style="Token.TLabel" if text == "READY" else "Busy.Token.TLabel")
 
     def set_busy(self, busy):
         st = "disabled" if busy else "normal"
         for b in (self.b_an, self.b_go, self.b_dl, self.b_dlff, self.b_all, self.b_none, self.b_auto):
             b.configure(state=st)
         self.b_cancel.configure(state="normal" if busy else "disabled")
+        if busy:
+            self.job_start = time.monotonic()
+            self.set_token("STARTING")
+            self.show_progress(0, 0)
+
+    def show_progress(self, done, total):
+        """The bar, and under it how far the step is, the time left and the percentage.
+
+        A total of 0 means the total is not known: then only the count is shown.
+        """
+        self.bar.set(done, total)
+        amount = (lambda n: f"{n / 1e6:,.0f}") if self.unit == "MB" else (lambda n: f"{n:,}")
+        if not total:
+            self.v_progress.set(f"{amount(done)} {self.unit}" if done else "Starting…")
+            self.v_percent.set("")
+            return
+        text = f"{amount(done)} of {amount(total)} {self.unit}"
+        spent = time.monotonic() - self.step_start
+        if 0 < done < total and spent >= 2:
+            text += f" · {clock(spent * (total - done) / done)} left"
+        self.v_progress.set(text)
+        self.v_percent.set(f"{min(100 * done // total, 100)}%")
+
+    def finish(self, what, errors, canceled):
+        self.set_busy(False)
+        self.set_token("READY")
+        self.bar.set(0, 1)
+        self.v_percent.set("")
+        if canceled:
+            self.v_progress.set(f"{what} canceled")
+        elif errors:
+            self.v_progress.set(f"{what} finished with {errors} error{'' if errors == 1 else 's'} · see the log")
+        else:
+            self.v_progress.set(f"{what} finished · {clock(time.monotonic() - self.job_start)}")
 
     def poll(self):
+        progress = None   # only the newest reading is shown
         try:
             while True:
                 kind, val = self.q.get_nowait()
                 if kind == "log":
                     self.write_log(val)
-                elif kind == "status":
-                    self.v_status.set(val)
+                elif kind == "step":
+                    token, self.unit = val
+                    self.set_token(token)
+                    self.step_start = time.monotonic()
+                    self.show_progress(0, 0)
+                    progress = None
                 elif kind == "progress":
-                    i, t = val
-                    self.pb["maximum"] = max(t, 1)
-                    self.pb["value"] = i
-                elif kind == "analysed":
+                    progress = val
+                elif kind == "analyzed":
                     path, an = val
                     self.results[path] = an
                     if self.current is None:
@@ -1191,9 +1201,7 @@ class App:
                 elif kind == "thumb":
                     token, k, arr = val
                     if token == self.thumb_token and arr is not None:
-                        img = png_photo(arr)
-                        self.thumb_labels[k].configure(image=img)
-                        self.thumb_labels[k].image = img
+                        self.set_thumb(k, png_photo(arr))
                 elif kind == "rife":
                     self.v_rife.set(val)
                     self.refresh_models()
@@ -1202,16 +1210,20 @@ class App:
                     self.v_ffmpeg.set(val)
                     self.save_settings()
                 elif kind == "done":
-                    self.set_busy(False)
-                    self.v_status.set("READY")
-                    self.pb["value"] = 0
+                    self.finish(*val)
+                    progress = None
         except queue.Empty:
             pass
+        if progress:
+            self.show_progress(*progress)
         self.root.after(80, self.poll)
 
     def on_close(self):
         if self.worker and self.worker.is_alive():
-            if not messagebox.askyesno("RIFE Gapfill", "A job is running. Cancel and quit?"):
+            answer = self.ask("Job running", "A job is still running. Quitting cancels it, "
+                              "and a half-written output file is deleted.",
+                              ("Keep working", "Cancel and quit"))
+            if answer != "Cancel and quit":
                 return
             self.cancel_flag.set()
         self.save_settings()
@@ -1221,11 +1233,7 @@ class App:
 def main():
     set_dpi_awareness()
     root = tk.Tk()
-    apply_theme(root)
-    extra_theme(root)
-    root.geometry("1320x880")
     App(root)
-    dark_titlebar(root)
     root.mainloop()
 
 

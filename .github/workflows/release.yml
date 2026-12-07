@@ -67,7 +67,7 @@ jobs:
           $tag = if ("$env:VERSION") { "$env:VERSION" } else { "dev-${{ github.run_number }}" }
           if ($tag -notmatch '^(v\d+(\.\d+)*|dev-\d+)$') { throw "version must look like v2.2, got '$tag'" }
           $name = "RifeGapfill-$tag"
-          pyinstaller --onefile --windowed --name $name gapfill_gui.py
+          pyinstaller --onefile --windowed --name $name --icon icon.ico --add-data "icon.ico;." --add-data "fonts;fonts" gapfill_gui.py
           if (-not (Test-Path "dist/$name.exe")) { throw "build failed: dist/$name.exe missing" }
           $hash = (Get-FileHash "dist/$name.exe" -Algorithm SHA256).Hash.ToLower()
           $notes = "docs/releases/$tag.md"

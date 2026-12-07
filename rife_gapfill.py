@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-rife_gapfill.py  v2.0.1
+rife_gapfill.py  v2.0.2
 
 Finds missing and repeated frames in a video and rebuilds an even cadence:
 repeated frames are dropped and missing frames are interpolated with RIFE.
@@ -37,6 +37,10 @@ Requirements
     (v4 models are needed to insert more than one frame in a gap)
 
 Changes
+  2.0.2 Analysis progress counts toward the clip's real frame count (the bar
+        used to stay full). Gaps of more than one frame also render where
+        Windows uses a decimal comma. American spelling in the log and event
+        notes.
   2.0.1 Tool search also looks in the folder above the exe (running from
         dist) and in %LOCALAPPDATA%\\RifeGapfill (downloaded tools).
   2.0  New analysis: optical flow + timeline model. Detects random and
@@ -69,7 +73,7 @@ try:
 except ImportError:  # reported when analysis starts
     cv2 = None
 
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 
 NOWIN = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW
 
@@ -203,7 +207,7 @@ def list_models(rife_exe):
 def probe(path, ffprobe):
     cmd = [ffprobe, "-v", "error", "-select_streams", "v:0",
            "-show_entries",
-           "stream=width,height,r_frame_rate,avg_frame_rate,pix_fmt,"
+           "stream=width,height,r_frame_rate,avg_frame_rate,pix_fmt,nb_frames,"
            "color_primaries,color_transfer,color_space,color_range:stream_tags=timecode"
            ":format_tags=timecode",
            "-of", "json", path]
@@ -329,7 +333,7 @@ def measure(path, info, opt, log=print, progress=None, cancel=None):
             prev = f
             n += 1
             if progress and n % 10 == 0:
-                progress(n, est or n)
+                progress(n, est or 0)   # 0: the total is not known
     finally:
         p.wait()
     if p.returncode not in (0, None) and not (cancel and cancel()):
@@ -473,7 +477,7 @@ def classify(m, opt, fps):
                     or (flow_ok[i] and sr < 0.35 and dr < 0.7 and ar < 0.2)):
                 rep[i] = True
                 conf = 0.5 + 0.5 * float(np.clip(1.0 - min(dr / opt.repeat_ratio, sr / 0.35, ar / 0.2), 0, 1))
-                note = f"change {dr:.2f}x of neighbours"
+                note = f"change {dr:.2f}x of neighbors"
                 if flow_ok[i]:
                     note += f", motion {sr:.2f}x"
                 events[i] = Event(i, "repeat", ratio=0.0, conf=conf, note=note)
@@ -619,7 +623,7 @@ def analyze(path, opt, log=print, cancel=None, progress=None):
     t0 = time.time()
     m = measure(path, info, opt, log, progress, cancel)
     n = len(m["diff"])
-    log(f"  {n} frames analysed in {time.time() - t0:.0f} s")
+    log(f"  {n} frames analyzed in {time.time() - t0:.0f} s")
     events, stats = classify(m, opt, fps)
     an = {"path": path, "info": info, "fps": fps, "n": n, "m": m, "events": events,
           "stats": stats, "ok": True}
@@ -715,6 +719,7 @@ class Rife:
         self.gpu = gpu
         self.tmp = tmp
         self.log = log
+        self.decimal = "."     # RIFE reads -s in the system's number format; see _run
 
     def _run(self, a8, b8, t, model):
         pa, pb, po = (os.path.join(self.tmp, x) for x in ("a.png", "b.png", "o.png"))
@@ -723,12 +728,18 @@ class Rife:
         if os.path.exists(po):
             os.remove(po)
         cmd = [self.exe, "-0", pa, "-1", pb, "-o", po, "-m", model]
-        if abs(t - 0.5) > 1e-6:
-            cmd += ["-s", f"{t:.6f}"]
         if self.gpu is not None:
             cmd += ["-g", str(self.gpu)]
-        res = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.PIPE, **NOWIN)
+
+        def run():
+            step = ["-s", f"{t:.6f}".replace(".", self.decimal)] if abs(t - 0.5) > 1e-6 else []
+            return subprocess.run(cmd + step, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE, **NOWIN)
+        res = run()
+        if self.decimal == "." and b"invalid timestep" in res.stderr:
+            # Where Windows uses a decimal comma, RIFE reads "0.25" as 0 and refuses it.
+            self.decimal = ","
+            res = run()
         if res.returncode != 0 or not os.path.exists(po):
             raise GapfillError("RIFE failed:\n" + res.stderr.decode(errors="replace"))
         return np.asarray(Image.open(po).convert("RGB"), dtype=np.int32)

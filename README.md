@@ -1,4 +1,4 @@
-# rife-gapfill
+# <img src="docs/icon.png" width="48" align="top" alt=""> RIFE Gapfill
 
 Finds missing and repeated frames in video and rebuilds an even cadence:
 repeated frames are dropped and missing frames are filled with
@@ -35,7 +35,7 @@ exist, RIFE frames where they don't.
    - Residual after motion compensation. A real frame carries fresh sensor
      noise; a repeat doesn't. This keeps near-still frames from being taken
      for repeats.
-2. **Expected step:** the median of the neighbours on both sides within the
+2. **Expected step:** the median of the neighbors on both sides within the
    same shot, so steady acceleration is followed. A gap is a step that is a
    whole multiple of the expected one and too long compared with both sides.
    A speed change is only too long on one side.
@@ -44,7 +44,7 @@ exist, RIFE frames where they don't.
    every grid gap gets the grid's usual frame count.
 4. **Confidence:** each event gets a score. Events at or above the
    auto-apply level are ticked; the rest are listed unticked for review.
-   Cuts and flashes are recognised and left alone.
+   Cuts and flashes are recognized and left alone.
 
 ### Accuracy on synthetic test clips
 
@@ -100,9 +100,9 @@ python gapfill_gui.py
 
 1. **Add** clips and click **Analyze**.
 2. Select a clip to review it. The timeline shows the motion of every frame
-   step: orange marks are missing frames, blue marks are repeats, grey marks
+   step: amber marks are missing frames, blue marks are repeats, gray marks
    are cuts. The list shows each event with timecode, confidence and a note.
-   Click the first column to tick or untick an event. Selecting a row shows
+   Click a check box to tick or untick an event. Selecting a row shows
    the frames around it.
 3. **Render** writes `<name>_fixed_<fps>.mov` with the ticked events applied.
 
@@ -115,10 +115,10 @@ the panel above the buttons. Settings are saved in
 
 ```
 pip install pyinstaller numpy pillow opencv-python-headless
-pyinstaller --onefile --windowed --name RifeGapfill gapfill_gui.py
+pyinstaller --onefile --windowed --name RifeGapfill --icon icon.ico --add-data "icon.ico;." --add-data "fonts;fonts" gapfill_gui.py
 ```
 
-Add the version to `--name` (e.g. `RifeGapfill-v2.1`) to get a versioned exe.
+Add the version to `--name` (e.g. `RifeGapfill-v2.2`) to get a versioned exe.
 The exe finds RIFE and ffmpeg next to itself or in the folder above it (so
 running from `dist\` works), or use the **Download…** buttons in the GUI.
 
@@ -175,3 +175,5 @@ tests run without a GPU.
 ## License
 
 MIT. RIFE and rife-ncnn-vulkan are separate projects with their own licenses.
+The bundled fonts, Jost and JetBrains Mono, are under the SIL Open Font License
+(see `fonts/`).
