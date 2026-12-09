@@ -118,7 +118,7 @@ pip install pyinstaller numpy pillow opencv-python-headless
 pyinstaller --onefile --windowed --name RifeGapfill --icon icon.ico --add-data "icon.ico;." --add-data "fonts;fonts" gapfill_gui.py
 ```
 
-Add the version to `--name` (e.g. `RifeGapfill-v2.2`) to get a versioned exe.
+Add the version to `--name` (e.g. `RifeGapfill-v2.3`) to get a versioned exe.
 The exe finds RIFE and ffmpeg next to itself or in the folder above it (so
 running from `dist\` works), or use the **Download…** buttons in the GUI.
 
@@ -150,11 +150,11 @@ PyInstaller on Windows, and a release is published with the notes from
 `docs/releases/<version>.md`, the exe and its SHA-256.
 
 Start it from **Actions > Release > Run workflow** with a version such as
-`v2.2`, or by pushing a tag:
+`v2.3`, or by pushing a tag:
 
 ```
-git tag v2.2
-git push origin v2.2
+git tag v2.3
+git push origin v2.3
 ```
 
 Leave the version empty for a test build that is kept as a workflow artifact
@@ -175,5 +175,5 @@ tests run without a GPU.
 ## License
 
 MIT. RIFE and rife-ncnn-vulkan are separate projects with their own licenses.
-The bundled fonts, Jost and JetBrains Mono, are under the SIL Open Font License
+The bundled fonts, Inter and JetBrains Mono, are under the SIL Open Font License
 (see `fonts/`).

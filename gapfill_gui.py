@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-gapfill_gui.py  v2.2  -  GUI for rife_gapfill (core v2.0+)
+gapfill_gui.py  v2.3  -  GUI for rife_gapfill (core v2.0+)
 
 Finds missing and repeated frames, lets you review them, and renders an even
 cadence with missing frames interpolated by RIFE.
@@ -14,6 +14,10 @@ rife-ncnn-vulkan folder (or use Download… in the GUI). Settings are saved in
 %APPDATA%\\RifeGapfill\\settings.json.
 
 Changes
+  2.3  The second look: Inter for everything in the window, timecode and file
+       names included, with JetBrains Mono only in the log. Neutral dark
+       colors, round corners on buttons, fields and lists, and labels and
+       status in sentence case.
   2.2  The family look (theme.py), shared with Drive Index: bundled Jost and
        JetBrains Mono, an app icon, the lit dot and a status token in the
        header, drawn check boxes, "Browse…" buttons, text under the progress
@@ -49,10 +53,10 @@ from PIL import Image
 
 import rife_gapfill as core
 import theme
-from theme import (ACCENT, DIM, DIMMER, ERROR, FIELD_LINE, FONT, FONT_BODY, FONT_HELP, FONT_LABEL,
+from theme import (ACCENT, DIM, DIMMER, ERROR, FIELD_LINE, FONT, FONT_DATA, FONT_LABEL,
                    FONT_SMALL, INFO, OK, PANEL, SELECTED, SEP, TEXT, TRACK)
 
-GUI_VERSION = "2.2"
+GUI_VERSION = "2.3"
 
 RIFE_API = "https://api.github.com/repos/nihui/rife-ncnn-vulkan/releases/latest"
 RIFE_FALLBACK = ("https://github.com/nihui/rife-ncnn-vulkan/releases/download/"
@@ -316,7 +320,7 @@ class HelpBar:
     def __init__(self, parent, px):
         self.frame = theme.well(parent)
         self.label = tk.Label(self.frame, text=self.DEFAULT, justify="left", anchor="nw", bg=PANEL,
-                              fg=DIM, font=FONT_HELP, padx=px(12), pady=px(8), height=5)
+                              fg=DIM, font=FONT_SMALL, padx=px(12), pady=px(8), height=5)
         self.label.pack(fill="both", expand=True)
         self.label.bind("<Configure>",
                         lambda e: self.label.configure(wraplength=max(px(200), e.width - px(26))))
@@ -423,13 +427,11 @@ class App:
 
     # ------------------------------------------------------------- layout
     def section(self, parent, row, title):
-        """A section label with a rule to its right. Returns the frame for the section's rows."""
+        """A section label. Returns the frame for the section's rows."""
         px = self.px
         head = ttk.Frame(parent)
         head.grid(row=row, column=0, sticky="ew", pady=(px(16) if row else 0, px(8)))
-        head.columnconfigure(1, weight=1)
-        ttk.Label(head, text=title.upper(), style="Section.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Frame(head, style="Sep.TFrame", height=1).grid(row=0, column=1, sticky="ew", padx=(px(8), 0))
+        ttk.Label(head, text=title, style="Section.TLabel").grid(row=0, column=0, sticky="w")
         body = ttk.Frame(parent)
         body.grid(row=row + 1, column=0, sticky="nsew")
         return body
@@ -439,12 +441,13 @@ class App:
         px = self.px
         edge = px(16)
 
-        top = ttk.Frame(self.root, padding=(edge, px(10)))
+        top = ttk.Frame(self.root, padding=(edge, 0), height=px(theme.BAR_H))
         top.pack(fill="x")
+        top.pack_propagate(False)
         theme.wordmark(top, px, "RIFE Gapfill").pack(side="left")
         ttk.Label(top, text=f"v{GUI_VERSION} · core v{core.VERSION}", style="Version.TLabel").pack(
-            side="left", padx=(px(10), 0))
-        self.token = ttk.Label(top, text="READY", style="Token.TLabel")
+            side="left", padx=(px(12), 0))
+        self.token = ttk.Label(top, text="Ready", style="Token.TLabel")
         self.token.pack(side="right")
         tk.Frame(self.root, bg=SEP, height=1).pack(fill="x")
 
@@ -463,7 +466,6 @@ class App:
 
         self.build_left(left)
         self.build_right(right)
-        self.mono_fields(main)
 
     def build_left(self, left):
         px = self.px
@@ -581,7 +583,7 @@ class App:
         lf.columnconfigure(0, weight=1)
         self.log = tk.Text(lf, height=3, width=40, bg=PANEL, fg=DIM, insertbackground=TEXT,
                            selectbackground=TRACK, selectforeground=TEXT, borderwidth=0,
-                           highlightthickness=0, font=FONT_SMALL, padx=px(12), pady=px(8),
+                           highlightthickness=0, font=FONT_DATA, padx=px(12), pady=px(8),
                            spacing1=px(2), wrap="word", state="disabled")
         self.log.grid(row=0, column=0, sticky="nsew")
         lsb = ttk.Scrollbar(lf, orient="vertical", command=self.log.yview)
@@ -629,7 +631,7 @@ class App:
         for c, txt, w, anc in (("frame", "Frame", 64, "e"), ("tc", "Timecode", 112, "w"),
                                ("type", "Type", 160, "w"), ("conf", "Conf", 56, "e"),
                                ("note", "Note", 300, "w")):
-            self.tree.heading(c, text=txt.upper(), anchor=anc)
+            self.tree.heading(c, text=txt, anchor=anc)
             self.tree.column(c, width=px(w), minwidth=px(w if c != "note" else 120), anchor=anc,
                              stretch=(c == "note"))
         self.tree.grid(row=0, column=0, sticky="nsew")
@@ -662,7 +664,7 @@ class App:
         for k in range(3):
             fr = theme.well(th)
             fr.grid(row=0, column=k, padx=(pad if k else 0, 0), sticky="nw")
-            lab = tk.Label(fr, bg=PANEL, fg=DIM, font=FONT_BODY, compound="center",
+            lab = tk.Label(fr, bg=PANEL, fg=DIM, font=FONT, compound="center",
                            wraplength=self.thumb_w - px(32), width=self.thumb_w, height=self.thumb_h,
                            bd=0, highlightthickness=0)
             lab.pack()
@@ -672,13 +674,6 @@ class App:
             self.thumb_labels.append(lab)
             self.thumb_caps.append(cap)
         self.clear_thumbs()
-
-    def mono_fields(self, w):
-        """ttk Entry/Combobox ignore the style font; set it per widget."""
-        for c in w.winfo_children():
-            if isinstance(c, (ttk.Entry, ttk.Combobox)):
-                c.configure(font=FONT)
-            self.mono_fields(c)
 
     def ask(self, title, text, buttons=("OK",), details=""):
         """A message in the app's own dialog. Returns the text of the button that was clicked."""
@@ -818,7 +813,7 @@ class App:
         w, h, mx, my = self.tl_geom()
         if not an:
             c.create_text(w // 2, h // 2, text="The motion timeline appears here after analysis.",
-                          fill=DIM, font=FONT_BODY)
+                          fill=DIM, font=FONT)
             return
         px = self.px
         n = max(an["n"], 2)
@@ -1053,7 +1048,7 @@ class App:
             try:
                 an = self.results.get(path)
                 if not do_render or an is None:
-                    self.q.put(("step", ("ANALYZING" + count, "frames")))
+                    self.q.put(("step", ("Analyzing" + count, "frames")))
                     if an is not None:
                         core.resolve_tools(opt)
                         events, stats = core.classify(an["m"], opt, an["fps"])
@@ -1065,7 +1060,7 @@ class App:
                         an = core.analyze(path, opt, log=log, cancel=cancel, progress=prog)
                     self.q.put(("analyzed", (path, an)))
                 if do_render:
-                    self.q.put(("step", ("RENDERING" + count, "frames")))
+                    self.q.put(("step", ("Rendering" + count, "frames")))
                     out = core.default_output(path, core.out_fps_for(an, opt), outdir)
                     core.render(an, out, opt, log=log, progress=prog, cancel=cancel)
                     log(f"  done: {out}")
@@ -1104,7 +1099,7 @@ class App:
         prog = lambda i, t: self.q.put(("progress", (i, t)))
         errors, canceled = 0, False
         for w in which:
-            self.q.put(("step", ("DOWNLOADING " + ("RIFE" if w == "rife" else "FFMPEG"), "MB")))
+            self.q.put(("step", ("Downloading " + ("RIFE" if w == "rife" else "ffmpeg"), "MB")))
             try:
                 if w == "rife":
                     self.q.put(("rife", download_rife(dest, log, prog, self.cancel_flag.is_set)))
@@ -1127,11 +1122,11 @@ class App:
 
     def cancel(self):
         self.cancel_flag.set()
-        self.set_token("CANCELING")
+        self.set_token("Canceling")
 
     def set_token(self, text):
         """The status in the header: muted at rest, lit while a job runs."""
-        self.token.configure(text=text, style="Token.TLabel" if text == "READY" else "Busy.Token.TLabel")
+        self.token.configure(text=text, style="Token.TLabel" if text == "Ready" else "Busy.Token.TLabel")
 
     def set_busy(self, busy):
         st = "disabled" if busy else "normal"
@@ -1140,7 +1135,7 @@ class App:
         self.b_cancel.configure(state="normal" if busy else "disabled")
         if busy:
             self.job_start = time.monotonic()
-            self.set_token("STARTING")
+            self.set_token("Starting")
             self.show_progress(0, 0)
 
     def show_progress(self, done, total):
@@ -1163,7 +1158,7 @@ class App:
 
     def finish(self, what, errors, canceled):
         self.set_busy(False)
-        self.set_token("READY")
+        self.set_token("Ready")
         self.bar.set(0, 1)
         self.v_percent.set("")
         if canceled:
