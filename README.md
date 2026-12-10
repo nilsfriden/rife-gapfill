@@ -98,7 +98,8 @@ pip install numpy pillow opencv-python-headless
 python gapfill_gui.py
 ```
 
-1. **Add** clips and click **Analyze**.
+1. **Add** clips, or drop video files or folders on the list, and click
+   **Analyze**.
 2. Select a clip to review it. The timeline shows the motion of every frame
    step: amber marks are missing frames, blue marks are repeats, gray marks
    are cuts. The list shows each event with timecode, confidence and a note.
@@ -118,7 +119,7 @@ pip install pyinstaller numpy pillow opencv-python-headless
 pyinstaller --onefile --windowed --name RifeGapfill --icon icon.ico --add-data "icon.ico;." --add-data "fonts;fonts" gapfill_gui.py
 ```
 
-Add the version to `--name` (e.g. `RifeGapfill-v2.3`) to get a versioned exe.
+Add the version to `--name` (e.g. `RifeGapfill-v2.4`) to get a versioned exe.
 The exe finds RIFE and ffmpeg next to itself or in the folder above it (so
 running from `dist\` works), or use the **Download…** buttons in the GUI.
 
@@ -150,11 +151,11 @@ PyInstaller on Windows, and a release is published with the notes from
 `docs/releases/<version>.md`, the exe and its SHA-256.
 
 Start it from **Actions > Release > Run workflow** with a version such as
-`v2.3`, or by pushing a tag:
+`v2.4`, or by pushing a tag:
 
 ```
-git tag v2.3
-git push origin v2.3
+git tag v2.4
+git push origin v2.4
 ```
 
 Leave the version empty for a test build that is kept as a workflow artifact

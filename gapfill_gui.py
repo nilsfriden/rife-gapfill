@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-gapfill_gui.py  v2.3  -  GUI for rife_gapfill (core v2.0+)
+gapfill_gui.py  v2.4  -  GUI for rife_gapfill (core v2.0+)
 
 Finds missing and repeated frames, lets you review them, and renders an even
 cadence with missing frames interpolated by RIFE.
@@ -14,6 +14,8 @@ rife-ncnn-vulkan folder (or use Download… in the GUI). Settings are saved in
 %APPDATA%\\RifeGapfill\\settings.json.
 
 Changes
+  2.4  Drop video files or folders from Explorer on the source clips list
+       to add them. Folders add the video files directly inside them.
   2.3  The second look: Inter for everything in the window, timecode and file
        names included, with JetBrains Mono only in the log. Neutral dark
        colors, round corners on buttons, fields and lists, and labels and
@@ -56,7 +58,7 @@ import theme
 from theme import (ACCENT, DIM, DIMMER, ERROR, FIELD_LINE, FONT, FONT_DATA, FONT_LABEL,
                    FONT_SMALL, INFO, OK, PANEL, SELECTED, SEP, TEXT, TRACK)
 
-GUI_VERSION = "2.3"
+GUI_VERSION = "2.4"
 
 RIFE_API = "https://api.github.com/repos/nihui/rife-ncnn-vulkan/releases/latest"
 RIFE_FALLBACK = ("https://github.com/nihui/rife-ncnn-vulkan/releases/download/"
@@ -81,10 +83,10 @@ REPEAT = INFO            # blue: repeated frames. Amber marks missing frames.
 
 
 HELP = {
-    "add": "Add one or more video files. All clips in the list are analyzed and rendered with the same settings.",
+    "add": "Add one or more video files, or drop files and folders on the list. All clips in the list are analyzed and rendered with the same settings.",
     "remove": "Remove the selected clips from the list.",
     "clear": "Empty the list.",
-    "files": "Clips to process. Select a clip to show its events in the review panel on the right.",
+    "files": "Clips to process. Drop video files or folders here to add them. Select a clip to show its events in the review panel on the right.",
     "out_source": "Write each result in the same folder as its source clip.",
     "out_folder": "Write all results to the folder next to this option.",
     "outdir": "Output folder used when 'Folder' is selected.",
@@ -276,6 +278,67 @@ def settings_path():
 
 
 # ------------------------------------------------------------------ window
+
+VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".mxf")
+
+
+class FileDrop:
+    """Files dropped from Explorer onto a window (WM_DROPFILES). Windows only; elsewhere it does nothing.
+
+    The window procedure is subclassed through comctl32. The callback only queues
+    the paths; they are handed to `on_drop` from Tk's event loop.
+    """
+
+    def __init__(self, widgets, on_drop):
+        self.on_drop = on_drop
+        self.pending = []
+        self.widget = widgets[0]
+        try:
+            import ctypes
+            from ctypes import wintypes
+        except ImportError:
+            return
+        if os.name != "nt":
+            return
+        WM_DROPFILES = 0x0233
+        shell32, comctl32 = ctypes.windll.shell32, ctypes.windll.comctl32
+        LRESULT = ctypes.c_ssize_t
+        SUBCLASSPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                          wintypes.LPARAM, ctypes.c_size_t, ctypes.c_size_t)
+        comctl32.SetWindowSubclass.argtypes = (wintypes.HWND, SUBCLASSPROC, ctypes.c_size_t, ctypes.c_size_t)
+        comctl32.DefSubclassProc.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+        comctl32.DefSubclassProc.restype = LRESULT
+        shell32.DragQueryFileW.argtypes = (wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT)
+        shell32.DragQueryFileW.restype = wintypes.UINT
+        shell32.DragFinish.argtypes = (wintypes.HANDLE,)
+        shell32.DragAcceptFiles.argtypes = (wintypes.HWND, wintypes.BOOL)
+
+        def proc(hwnd, msg, wparam, lparam, uid, data):
+            if msg == WM_DROPFILES:
+                paths = []
+                for i in range(shell32.DragQueryFileW(wparam, 0xFFFFFFFF, None, 0)):
+                    n = shell32.DragQueryFileW(wparam, i, None, 0) + 1
+                    buf = ctypes.create_unicode_buffer(n)
+                    shell32.DragQueryFileW(wparam, i, buf, n)
+                    paths.append(buf.value)
+                shell32.DragFinish(wparam)
+                self.pending.append(paths)
+                return 0
+            return comctl32.DefSubclassProc(hwnd, msg, wparam, lparam)
+
+        self.proc = SUBCLASSPROC(proc)  # kept alive for as long as the windows are
+        for w in widgets:
+            w.update_idletasks()
+            hwnd = w.winfo_id()
+            if comctl32.SetWindowSubclass(hwnd, self.proc, 1, 0):
+                shell32.DragAcceptFiles(hwnd, True)
+        self.poll()
+
+    def poll(self):
+        while self.pending:
+            self.on_drop(self.pending.pop(0))
+        self.widget.after(100, self.poll)
+
 
 def set_dpi_awareness():
     if os.name != "nt":
@@ -488,6 +551,7 @@ class App:
         self.lb.configure(yscrollcommand=sb.set)
         self.lb.bind("<<ListboxSelect>>", lambda e: self.on_clip_select())
         tip(self.lb, "files")
+        self.drop = FileDrop((lbf, self.lb), self.drop_files)
         for row, (text, command, key) in enumerate((("Add…", self.add_files, "add"),
                                                     ("Remove", self.remove_files, "remove"),
                                                     ("Clear", self.clear_files, "clear"))):
@@ -917,7 +981,25 @@ class App:
     def add_files(self):
         paths = filedialog.askopenfilenames(
             title="Select clips",
-            filetypes=[("Video", "*.mp4 *.mov *.mkv *.webm *.avi *.mxf"), ("All", "*.*")])
+            filetypes=[("Video", " ".join("*" + e for e in VIDEO_EXTS)), ("All", "*.*")])
+        self.add_paths(paths)
+
+    def drop_files(self, paths):
+        """Dropped files and folders: video files are added, folders give the video files directly inside them."""
+        found, skipped = [], []
+        for p in paths:
+            if os.path.isdir(p):
+                found += sorted(os.path.join(p, f) for f in os.listdir(p)
+                                if f.lower().endswith(VIDEO_EXTS) and os.path.isfile(os.path.join(p, f)))
+            elif p.lower().endswith(VIDEO_EXTS):
+                found.append(p)
+            else:
+                skipped.append(os.path.basename(p))
+        if skipped:
+            self.write_log(f"  Not a video file, left out: {', '.join(skipped)}")
+        self.add_paths(p.replace("\\", "/") for p in found)
+
+    def add_paths(self, paths):
         for p in paths:
             if p not in self.files:
                 self.files.append(p)
